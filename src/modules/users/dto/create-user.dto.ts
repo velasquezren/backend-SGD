@@ -1,4 +1,5 @@
-import { ArrayUnique, IsArray, IsEmail, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { Role } from '@prisma/client';
+import { IsEmail, IsEnum, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
 export class CreateUserDto {
   @IsEmail()
@@ -21,10 +22,8 @@ export class CreateUserDto {
   @IsUUID()
   departmentId?: string;
 
-  /** Role ids to grant immediately. Omit to create a user with no roles (no access beyond login). */
+  /** Defaults to the least-privileged role (`SOLICITANTE`, see the Prisma schema's `@default`) if omitted. */
   @IsOptional()
-  @IsArray()
-  @ArrayUnique()
-  @IsUUID('4', { each: true })
-  roleIds?: string[];
+  @IsEnum(Role)
+  role?: Role;
 }

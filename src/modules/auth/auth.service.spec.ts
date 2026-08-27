@@ -15,18 +15,15 @@ const jwtConfig = {
 };
 
 function buildUserForAuth(passwordHash: string, overrides: Partial<UserForAuth> = {}): UserForAuth {
-  return {
-    ...buildUser({ id: 'user-1', email: 'admin@montalvo.local', firstName: 'Admin', lastName: 'Montalvo', passwordHash }),
-    roles: [
-      {
-        role: {
-          name: 'SUPER_ADMIN',
-          permissions: [{ permission: { key: 'departments:read' } }],
-        },
-      },
-    ],
+  return buildUser({
+    id: 'user-1',
+    email: 'admin@montalvo.local',
+    firstName: 'Admin',
+    lastName: 'Montalvo',
+    passwordHash,
+    role: 'REVISOR', // ROLE_PERMISSIONS.REVISOR includes departments:read — matches the assertion below
     ...overrides,
-  } as UserForAuth;
+  });
 }
 
 describe('AuthService', () => {
@@ -66,7 +63,7 @@ describe('AuthService', () => {
       ).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
-    it('issues an access + refresh token pair on success and flattens roles/permissions', async () => {
+    it('issues an access + refresh token pair on success and resolves permissions from the fixed role map', async () => {
       const hash = await hashPassword('correct-password');
       usersService.findActiveByEmailForAuth.mockResolvedValue(buildUserForAuth(hash));
       prisma.refreshToken.create.mockResolvedValue(buildRefreshToken());
@@ -75,7 +72,10 @@ describe('AuthService', () => {
 
       expect(result.accessToken).toBe(`signed-with-${jwtConfig.accessSecret}`);
       expect(result.refreshToken).toBe(`signed-with-${jwtConfig.refreshSecret}`);
-      expect(result.user.permissions).toEqual(['departments:read']);
+      expect(result.user.role).toBe('REVISOR');
+      expect(result.user.permissions).toEqual(
+        expect.arrayContaining(['departments:read', 'documents:read', 'documents:update']),
+      );
       expect(prisma.refreshToken.create).toHaveBeenCalled();
     });
   });

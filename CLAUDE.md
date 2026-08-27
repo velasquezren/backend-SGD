@@ -10,16 +10,19 @@ day-to-day style guide; those two are the architecture.
 
 ## Project
 
-SGD Montalvo — document management system for Clínica Montalvo. This phase
-builds the foundation (departments, roles, permissions, users, auth); the
-documents module itself comes later, on top of this RBAC layer.
+SGD Montalvo — document management system for Clínica Montalvo. Foundation
+(departments, users, auth) plus document management (upload/list/download/
+delete) are both built. Authorization is a **fixed role enum**
+(`SOLICITANTE`/`REVISOR`/`ADMINISTRADOR` on `User.role`), not an editable
+Role entity — there is no "Roles" module/screen, see
+`docs/adr/0005-fixed-roles.md` before assuming one should exist.
 
 ## Module structure — the repeatable skeleton
 
-Every business module (`departments`, `roles`, `permissions`, `users`) has
-the same shape. Copy `src/modules/departments/` for a new module; do not
-invent a new layout. See `.claude/skills/add-backend-module/` at the repo
-root for the full step-by-step.
+Every business module (`departments`, `users`, `documents`) has the same
+shape. Copy `src/modules/departments/` for a new module; do not invent a
+new layout. See `.claude/skills/add-backend-module/` at the repo root for
+the full step-by-step.
 
 ```
 modules/<name>/
@@ -42,14 +45,22 @@ modules/<name>/
 - **Every permission check is `@RequirePermissions(PERMISSIONS.<resource>.<action>)`**
   from `common/constants/permissions.ts` — never a raw string literal, and
   never a plain `@Roles(...)` check. Adding a permission means adding it to
-  that file, not inventing an ad hoc string in a controller.
+  that file *and* granting it to the right role(s) in
+  `common/constants/role-permissions.ts` — TypeScript won't compile if
+  `ROLE_PERMISSIONS` misses a `Role` value, but it also won't warn you if
+  you forget to add a permission to the role that should have it; check
+  `docs/RBAC.md`'s table.
+- **Do not build a "manage roles" feature.** Roles are the fixed
+  `Role` enum (`SOLICITANTE`/`REVISOR`/`ADMINISTRADOR`); what one grants is
+  the hardcoded `ROLE_PERMISSIONS` map. See `docs/adr/0005-fixed-roles.md`
+  before reaching for a dynamic Role/Permission table — that was tried
+  (ADR 0003) and deliberately reverted.
 - **Write errors go through `rethrowPrismaWriteError()`**
   (`common/errors/prisma-error.util.ts`) inside a `try/catch` around the
   Prisma call — don't hand-roll `P2002`/`P2003` handling per module.
-- **Soft delete for user-facing content** (`Department`, `User`): set
-  `deletedAt`, never `prisma.<model>.delete()`. Reads (`findFirst`/`findMany`)
-  always filter `deletedAt: null`. `Role`/`Permission` are configuration,
-  not content — those genuinely hard-delete (`RolesService.remove`).
+- **Soft delete for user-facing content** (`Department`, `User`,
+  `Document`): set `deletedAt`, never `prisma.<model>.delete()`. Reads
+  (`findFirst`/`findMany`) always filter `deletedAt: null`.
 - **DTOs, not raw `Prisma.*Input` types**, at the controller boundary.
   `class-validator` decorators on every field; the global `ValidationPipe`
   is `whitelist: true, forbidNonWhitelisted: true` — an extra field in a
@@ -79,13 +90,13 @@ modules/<name>/
   via `src/testing/prisma-mock.util.ts` (`createMockPrismaService()`, built
   on `vitest-mock-extended` — fully typed, no hand-rolled proxy). Build
   fixture objects with `src/testing/fixtures.ts` (`buildDepartment`,
-  `buildRole`, `buildUser`, ...) rather than ad hoc partial objects — the
-  mock's return types are the *real* Prisma model shape, so a bare
+  `buildUser`, `buildDocument`, ...) rather than ad hoc partial objects —
+  the mock's return types are the *real* Prisma model shape, so a bare
   `{ id: '1' }` will not type-check.
 - A call whose real code passes `include`/`select` (relations) needs its
-  fixture cast at the call site (`as never` / `as UserForAuth`) — see
-  `auth.service.spec.ts` for the pattern. Don't fight the type system trying
-  to make the mock infer the exact include shape; it can't, by design.
+  fixture cast at the call site (`as never`). Don't fight the type system
+  trying to make the mock infer the exact include shape; it can't, by
+  design.
 - e2e tests live in `test/*.e2e-spec.ts`, run against a real database
   (`npm run test:e2e`) via `setupApp()` — these are the tests that actually
   prove a Prisma query is valid, not just that it was called with the right
@@ -99,7 +110,7 @@ modules/<name>/
 cp .env.example .env        # once
 npm install
 npm run db:migrate          # applies prisma/migrations
-npm run db:seed             # idempotent: permission catalog + SUPER_ADMIN + admin user
+npm run db:seed             # idempotent: default department + ADMINISTRADOR admin user
 npm run start:dev
 ```
 

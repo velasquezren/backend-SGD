@@ -5,8 +5,6 @@
 //   / `updatedAt`. Entities a user can delete get `deletedAt` (soft delete)
 //   instead of a hard `onDelete: Cascade` — this is a document-management
 //   system for a clinic, history must never silently disappear.
-// - Join tables are explicit models (not implicit Prisma m-n) so we can add
-//   metadata (e.g. `assignedAt`) later without a breaking migration.
 // - IDs are UUIDs (cuid would also work; UUID is chosen for interop with
 //   external systems / future document storage references).
 
@@ -37,7 +35,9 @@ model Department {
   parent   Department?  @relation("DepartmentHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
   children Department[] @relation("DepartmentHierarchy")
 
-  users User[]
+  users     User[]
+  documents Document[]
+  folders   Folder[]
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -45,6 +45,20 @@ model Department {
 
   @@index([deletedAt])
   @@map("departments")
+}
+
+/// Fixed set of job functions — see docs/adr/0005-fixed-roles.md for why
+/// this is a hardcoded enum and not an editable `Role` entity (there used
+/// to be one; ADR 0003 documents why that was replaced). What each role
+/// can do lives in `src/common/constants/role-permissions.ts`, not in the
+/// database — there is no "create a custom role" feature, by design.
+enum Role {
+  /// Uploads/requests documents. Cannot delete anything.
+  SOLICITANTE
+  /// Reviews and edits document metadata. Cannot upload or delete.
+  REVISOR
+  /// Full access — departments, users, documents (including delete).
+  ADMINISTRADOR
 }
 
 /// A system user (clinic employee). Authentication + RBAC identity.
@@ -55,12 +69,13 @@ model User {
   firstName    String
   lastName     String
   isActive     Boolean @default(true)
+  role         Role    @default(SOLICITANTE)
 
   departmentId String?
   department   Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
 
-  roles         UserRole[]
-  refreshTokens RefreshToken[]
+  refreshTokens     RefreshToken[]
+  uploadedDocuments Document[]
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -69,76 +84,6 @@ model User {
   @@index([departmentId])
   @@index([deletedAt])
   @@map("users")
-}
-
-/// A named collection of permissions (e.g. SUPER_ADMIN, DOCUMENT_MANAGER).
-/// `isSystem` roles are seeded and cannot be deleted/renamed via the API —
-/// see docs/RBAC.md.
-model Role {
-  id          String  @id @default(uuid())
-  name        String  @unique
-  description String?
-  isSystem    Boolean @default(false)
-
-  permissions RolePermission[]
-  users       UserRole[]
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@map("roles")
-}
-
-/// The permission catalog. Rows are seed-only (see prisma/seed.ts) — the API
-/// never lets a client invent a permission string, because the
-/// PermissionsGuard only understands permissions that exist in this table
-/// (loaded into a role). `resource` + `action` are kept as separate columns
-/// (not just `key`) so they stay individually queryable/groupable, e.g. to
-/// render "all actions available on `departments`" in an admin UI.
-model Permission {
-  id          String  @id @default(uuid())
-  resource    String
-  action      String
-  /// Convenience `resource:action` string, kept in sync by the seed script.
-  key         String  @unique
-  description String?
-
-  roles RolePermission[]
-
-  createdAt DateTime @default(now())
-
-  @@unique([resource, action])
-  @@map("permissions")
-}
-
-/// Join table: which permissions a role grants.
-model RolePermission {
-  roleId       String
-  permissionId String
-
-  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
-  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
-
-  assignedAt DateTime @default(now())
-
-  @@id([roleId, permissionId])
-  @@map("role_permissions")
-}
-
-/// Join table: which roles a user has. Deliberately global (not
-/// department-scoped) for phase 1 — see docs/adr/0003-permissions-model.md
-/// for when/how to introduce per-department role scoping.
-model UserRole {
-  userId String
-  roleId String
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
-
-  assignedAt DateTime @default(now())
-
-  @@id([userId, roleId])
-  @@map("user_roles")
 }
 
 /// Hashed refresh tokens, so a login session can be rotated and revoked
@@ -155,4 +100,73 @@ model RefreshToken {
 
   @@index([userId])
   @@map("refresh_tokens")
+}
+
+/// A folder to organize documents — same self-relation shape as
+/// `Department` (this project's one existing hierarchy pattern, reused
+/// rather than inventing a second one). Optionally tied to a `Department`
+/// just for display context (e.g. "this is Radiología's folder tree");
+/// that link carries no access-control meaning — see
+/// docs/adr/0003-permissions-model.md / 0005-fixed-roles.md's "Explicitly
+/// deferred" sections for the attribute-based-visibility work this is
+/// deliberately not doing yet.
+model Folder {
+  id   String @id @default(uuid())
+  name String
+
+  parentId String?
+  parent   Folder?  @relation("FolderHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children Folder[] @relation("FolderHierarchy")
+
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  documents Document[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([parentId])
+  @@index([deletedAt])
+  @@map("folders")
+}
+
+/// A stored file plus its metadata — the actual "document" in "document
+/// management". Phase 1 on purpose: one file per document, no versioning
+/// (re-uploading means deleting and creating a new one), no full-text
+/// indexing/search beyond `title`. See docs/adr/0004-file-storage.md for
+/// why bytes live on local disk for now and what the upgrade path is.
+model Document {
+  id          String  @id @default(uuid())
+  title       String
+  description String?
+
+  /// Original filename as uploaded, shown to users — never used as a path.
+  fileName String
+  mimeType String
+  /// Bytes.
+  fileSize Int
+  /// Opaque key `FileStorage` uses to locate the bytes (today: a relative
+  /// path under `backend/storage/`). Never exposed to the API directly —
+  /// downloads go through `GET /documents/:id/download`, not this key.
+  storageKey String @unique
+
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  folderId String?
+  folder   Folder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  uploadedById String?
+  uploadedBy   User?   @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([departmentId])
+  @@index([folderId])
+  @@index([deletedAt])
+  @@map("documents")
 }

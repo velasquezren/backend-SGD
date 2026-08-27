@@ -1,6 +1,6 @@
 ---
 name: add-backend-module
-description: Step-by-step checklist for adding a new business module (like documents, or any future resource) to the SGD Montalvo NestJS backend, following the exact pattern used by departments/roles/permissions/users. Use whenever asked to add a new backend resource/module/entity, a new Prisma model with a CRUD API, or a new permission-gated endpoint group.
+description: Step-by-step checklist for adding a new business module (like documents, or any future resource) to the SGD Montalvo NestJS backend, following the exact pattern used by departments/users/documents. Use whenever asked to add a new backend resource/module/entity, a new Prisma model with a CRUD API, or a new permission-gated endpoint group.
 ---
 
 # Add a backend module — SGD Montalvo
@@ -15,16 +15,25 @@ mirror of this skill also lives one level up, at the workspace root, for
 sessions working across both `backend/` and `frontend/` — same content,
 paths prefixed with `backend/`.)
 
+Roles are a **fixed enum** (`SOLICITANTE`/`REVISOR`/`ADMINISTRADOR`), not an
+editable entity — see `docs/adr/0005-fixed-roles.md`. Adding a module never
+means touching a "roles" screen or table; it means deciding which of the
+three fixed roles get the new permissions, in step 2 below.
+
 ## Checklist
 
 1. **Prisma model.** Add it to `prisma/schema.prisma`, with a doc-comment
    explaining *why* each non-obvious field/relation exists (not just what
    it is — match the existing models' comment style). Decide:
-   - Soft delete (`deletedAt`) if it's user-facing content someone can
-     delete and history matters. Hard delete only for configuration-like
-     data (like `Role`/`Permission`).
+   - Soft delete (`deletedAt`) — the default for user-facing content
+     someone can delete and history matters (matches `Department`, `User`,
+     `Document`).
    - `createdAt`/`updatedAt` on everything.
-   Run `npm run db:migrate` (prompts for a migration name).
+   Since `prisma migrate dev` needs an interactive TTY it doesn't have in
+   this environment, hand-write the migration SQL into a new
+   `prisma/migrations/<timestamp>_<name>/migration.sql` (timestamp format
+   `YYYYMMDDHHmmss`, `date -u +%Y%m%d%H%M%S`) and apply it with
+   `npx prisma migrate deploy` (non-interactive), then `npx prisma generate`.
 
 2. **Permissions.** Add a resource group to
    `src/common/constants/permissions.ts` (`PERMISSIONS`), e.g.:
@@ -36,9 +45,13 @@ paths prefixed with `backend/`.)
      delete: 'documents:delete',
    },
    ```
-   Run `npm run db:seed` — idempotent, adds the new rows to the `permissions`
-   table without touching anything else. `SUPER_ADMIN` gets them
-   automatically (the seed grants it every catalog permission).
+   Then grant each new permission to whichever of the three roles should
+   have it in `src/common/constants/role-permissions.ts`
+   (`ROLE_PERMISSIONS`) — TypeScript fails to compile if a `Role` value is
+   missing from that map entirely, but it will happily let you forget to
+   add one specific permission to one specific role, so double-check
+   against the table you're about to write in `docs/RBAC.md`. No seed step
+   needed — there's no permission-catalog table anymore.
 
 3. **Module files** under `src/modules/<name>/`, matching `departments/`
    file-for-file:
@@ -68,10 +81,11 @@ paths prefixed with `backend/`.)
      409), findOne (missing → 404), remove (soft-delete shape).
 
 4. **Wire it up** in `src/app.module.ts`: import `<Name>Module` into the
-   `imports` array (alongside `DepartmentsModule`, `RolesModule`, ...).
+   `imports` array (alongside `DepartmentsModule`, `UsersModule`, ...).
 
 5. **Document it**:
-   - Add the new permissions to the table in `docs/RBAC.md`.
+   - Add the new permissions to the table in `docs/RBAC.md`, including
+     which role(s) get them.
    - If the module introduces a genuinely new architectural pattern (not
      just "another CRUD resource"), add a line to `docs/ARCHITECTURE.md` §5
      (design patterns table) or a new ADR under `docs/adr/` — most new
@@ -82,8 +96,9 @@ paths prefixed with `backend/`.)
    npm run lint && npm run build && npx tsc -p tsconfig.json --noEmit && npm test && npm run test:e2e
    ```
    Then a manual smoke test against a running server (`npm run start:dev`):
-   log in as the seeded admin, hit the new endpoints with and without the
-   new permission, confirm 200/201 vs 403 as expected.
+   log in as the seeded ADMINISTRADOR, and as a SOLICITANTE/REVISOR test
+   user if the new permissions don't go to every role — hit the new
+   endpoints and confirm 200/201 vs 403 matches `docs/RBAC.md`'s table.
 
 ## Do not
 
@@ -92,9 +107,14 @@ paths prefixed with `backend/`.)
   navigable without re-deriving the pattern every time.
 - Do not add a permission as a raw string in a controller "just for now" —
   it must go through `PERMISSIONS` in step 2, always.
+- **Do not build a "manage roles" or "manage permissions" feature** as
+  part of adding a module, even if it seems convenient. Roles are fixed by
+  design — see `docs/adr/0005-fixed-roles.md`. A genuinely new role is a
+  deliberate enum + migration + `ROLE_PERMISSIONS` change, reviewed on its
+  own, never an incidental part of another module's work.
 - Do not build attribute-based rules (e.g. "only documents in my
   department"), per-department role scoping, CQRS, or an audit log module
   as part of "just adding a module" — those are deliberately deferred, see
-  `docs/adr/0003-permissions-model.md` §"Explicitly deferred" for the
+  `docs/adr/0005-fixed-roles.md` and `docs/ARCHITECTURE.md` §8 for the
   trigger conditions. If the module you're adding seems to need one of
   these, stop and flag it rather than building it inline.

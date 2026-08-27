@@ -1,3 +1,4 @@
+import type { Role } from '@prisma/client';
 import type { PermissionKey } from '../../common/constants/permissions.js';
 
 /**
@@ -10,6 +11,6 @@ export interface AccessTokenPayload {
   sub: string;
   email: string;
   departmentId: string | null;
-  roles: string[];
+  role: Role;
   permissions: PermissionKey[];
 }

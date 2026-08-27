@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createMockPrismaService, type MockPrismaService } from '../../testing/prisma-mock.util.js';
 import { buildUser } from '../../testing/fixtures.js';
@@ -15,10 +15,8 @@ describe('UsersService', () => {
 
   describe('create', () => {
     it('never leaks passwordHash on the returned user', async () => {
-      const user = { ...buildUser({ id: '1', email: 'a@b.com', firstName: 'A', lastName: 'B' }), passwordHash: 'super-secret-hash' };
-      // `create` is called with `include: { roles: { include: { role: true } } }` in real code,
-      // so its resolved value has the extra `roles` relation the base `User` type doesn't — cast accordingly.
-      prisma.user.create.mockResolvedValue({ ...user, roles: [{ role: { name: 'SUPER_ADMIN' } }] } as never);
+      const user = { ...buildUser({ id: '1', email: 'a@b.com', firstName: 'A', lastName: 'B', role: 'SOLICITANTE' }), passwordHash: 'super-secret-hash' };
+      prisma.user.create.mockResolvedValue(user);
 
       const result = await service.create({
         email: 'a@b.com',
@@ -28,22 +26,23 @@ describe('UsersService', () => {
       });
 
       expect(result).not.toHaveProperty('passwordHash');
-      expect(result.roles).toEqual(['SUPER_ADMIN']);
+      expect(result.role).toBe('SOLICITANTE');
     });
 
-    it('rejects unknown roleIds before hitting the database', async () => {
-      prisma.role.count.mockResolvedValue(0);
+    it('passes the requested role straight through to Prisma', async () => {
+      prisma.user.create.mockResolvedValue(buildUser({ role: 'REVISOR' }));
 
-      await expect(
-        service.create({
-          email: 'a@b.com',
-          password: 'password123',
-          firstName: 'A',
-          lastName: 'B',
-          roleIds: ['11111111-1111-1111-1111-111111111111'],
-        }),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      expect(prisma.user.create).not.toHaveBeenCalled();
+      await service.create({
+        email: 'a@b.com',
+        password: 'password123',
+        firstName: 'A',
+        lastName: 'B',
+        role: 'REVISOR',
+      });
+
+      expect(prisma.user.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ role: 'REVISOR' }),
+      });
     });
   });
 

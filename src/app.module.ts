@@ -10,8 +10,8 @@ import { validate } from './config/env.validation.js';
 import { PrismaModule } from './database/prisma/prisma.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { DepartmentsModule } from './modules/departments/departments.module.js';
-import { PermissionsModule } from './modules/permissions/permissions.module.js';
-import { RolesModule } from './modules/roles/roles.module.js';
+import { DocumentsModule } from './modules/documents/documents.module.js';
+import { FoldersModule } from './modules/folders/folders.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
@@ -25,8 +25,8 @@ import { UsersModule } from './modules/users/users.module.js';
     AuthModule,
     UsersModule,
     DepartmentsModule,
-    RolesModule,
-    PermissionsModule,
+    FoldersModule,
+    DocumentsModule,
   ],
   controllers: [AppController],
   providers: [

@@ -46,6 +46,9 @@ lerna-debug.log*
 # Prisma: keep generated client and local db state out of git
 /generated
 
+# Uploaded document files (LocalFileStorageService) — never committed, see docs/adr/0004-file-storage.md
+/storage
+
 # temp directory
 .temp
 .tmp

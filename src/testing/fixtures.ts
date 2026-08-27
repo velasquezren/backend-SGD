@@ -1,4 +1,4 @@
-import type { Department, Permission, RefreshToken, Role, User } from '@prisma/client';
+import type { Department, Document, Folder, RefreshToken, User } from '@prisma/client';
 
 /**
  * Builders for fully-shaped Prisma model fixtures, so a spec only spells
@@ -7,11 +7,6 @@ import type { Department, Permission, RefreshToken, Role, User } from '@prisma/c
  * `mockResolvedValue` is typed against the *real* Prisma model shape (see
  * `testing/prisma-mock.util.ts`), so a bare `{ id: '1' }` no longer
  * type-checks.
- *
- * These only cover flat/scalar model shapes. A call whose real code path
- * uses `include`/`select` (e.g. a role with its permissions) needs a
- * relation-shaped fixture cast with `as never` at the call site — see
- * `roles.service.spec.ts` for the pattern.
  */
 let counter = 0;
 function nextId(prefix: string): string {
@@ -34,30 +29,6 @@ export function buildDepartment(overrides: Partial<Department> = {}): Department
   };
 }
 
-export function buildRole(overrides: Partial<Role> = {}): Role {
-  return {
-    id: nextId('role'),
-    name: 'DOCUMENT_MANAGER',
-    description: null,
-    isSystem: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    ...overrides,
-  };
-}
-
-export function buildPermission(overrides: Partial<Permission> = {}): Permission {
-  return {
-    id: nextId('perm'),
-    resource: 'departments',
-    action: 'read',
-    key: 'departments:read',
-    description: null,
-    createdAt: new Date(),
-    ...overrides,
-  };
-}
-
 export function buildUser(overrides: Partial<User> = {}): User {
   return {
     id: nextId('user'),
@@ -66,6 +37,39 @@ export function buildUser(overrides: Partial<User> = {}): User {
     firstName: 'Nombre',
     lastName: 'Apellido',
     isActive: true,
+    role: 'SOLICITANTE',
+    departmentId: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+export function buildDocument(overrides: Partial<Document> = {}): Document {
+  return {
+    id: nextId('doc'),
+    title: 'Historia clínica — consulta inicial',
+    description: null,
+    fileName: 'historia-clinica.pdf',
+    mimeType: 'application/pdf',
+    fileSize: 1024,
+    storageKey: `${nextId('key')}.pdf`,
+    departmentId: null,
+    folderId: null,
+    uploadedById: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+export function buildFolder(overrides: Partial<Folder> = {}): Folder {
+  return {
+    id: nextId('folder'),
+    name: 'Radiología 2026',
+    parentId: null,
     departmentId: null,
     createdAt: new Date(),
     updatedAt: new Date(),

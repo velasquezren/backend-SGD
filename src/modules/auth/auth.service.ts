@@ -3,7 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import type { StringValue } from 'ms';
 import { randomUUID } from 'node:crypto';
+import type { Role } from '@prisma/client';
 import type { PermissionKey } from '../../common/constants/permissions.js';
+import { ROLE_PERMISSIONS } from '../../common/constants/role-permissions.js';
 import { hashToken } from '../../common/utils/token-hash.util.js';
 import { verifyPassword } from '../../common/utils/password.util.js';
 import type { JwtConfigType } from '../../config/configuration.js';
@@ -25,7 +27,7 @@ export interface AuthenticatedProfile {
   firstName: string;
   lastName: string;
   departmentId: string | null;
-  roles: string[];
+  role: Role;
   permissions: PermissionKey[];
 }
 
@@ -94,8 +96,8 @@ export class AuthService {
       sub: user.id,
       email: user.email,
       departmentId: user.departmentId,
-      roles: this.flattenRoles(user),
-      permissions: this.flattenPermissions(user),
+      role: user.role,
+      permissions: this.permissionsFor(user.role),
     };
     // Cast: `expiresIn` is typed against `ms`'s template-literal `StringValue`
     // union, which a runtime env var can never structurally satisfy. Safe
@@ -118,13 +120,8 @@ export class AuthService {
     return { accessToken, refreshToken };
   }
 
-  private flattenRoles(user: UserForAuth): string[] {
-    return user.roles.map((r) => r.role.name);
-  }
-
-  private flattenPermissions(user: UserForAuth): PermissionKey[] {
-    const keys = user.roles.flatMap((r) => r.role.permissions.map((p) => p.permission.key));
-    return Array.from(new Set(keys)) as PermissionKey[];
+  private permissionsFor(role: Role): PermissionKey[] {
+    return ROLE_PERMISSIONS[role];
   }
 
   private toProfile(user: UserForAuth): AuthenticatedProfile {
@@ -134,8 +131,8 @@ export class AuthService {
       firstName: user.firstName,
       lastName: user.lastName,
       departmentId: user.departmentId,
-      roles: this.flattenRoles(user),
-      permissions: this.flattenPermissions(user),
+      role: user.role,
+      permissions: this.permissionsFor(user.role),
     };
   }
 }

@@ -1,6 +1,17 @@
 # ADR 0003 — Permissions model: resource:action RBAC, seed-only catalog
 
-**Status:** Accepted (2026-08-27)
+**Status:** Superseded by [ADR 0005](./0005-fixed-roles.md) (2026-08-27).
+The `resource:action` **permission string** convention described here is
+still exactly how permissions work — `PermissionsGuard`,
+`@RequirePermissions(...)`, and `common/constants/permissions.ts` are
+unchanged. What's superseded is the *editable Role entity* this ADR also
+built (`Role`/`Permission`/`RolePermission`/`UserRole` tables, a "Roles"
+admin screen) — that's gone, replaced by a fixed `Role` enum with a
+hardcoded permission map. Kept below as a real record of why the dynamic
+version was built in the first place and what it traded off; read ADR 0005
+for the current model.
+
+**Status (original):** Accepted (2026-08-27)
 
 ## Context
 

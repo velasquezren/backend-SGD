@@ -6,10 +6,11 @@
 
 ## 1. What this is
 
-The backend for Clínica Montalvo's document management system (SGD). Phase 1
-(this document describes it) builds the **foundation**: departments, roles,
-permissions, users and authentication. No document storage/versioning yet —
-see [§7 Deferred work](#7-deferred-work-see-adrs).
+The backend for Clínica Montalvo's document management system (SGD):
+departments, users (with a fixed role — Solicitante/Revisor/Administrador,
+see [ADR 0005](./adr/0005-fixed-roles.md)), authentication, and document
+management (upload/list/download/delete). No versioning or full-text
+search yet — see [§8 Deferred work](#8-deferred-work-see-adrs).
 
 ## 2. Stack
 
@@ -19,7 +20,8 @@ see [§7 Deferred work](#7-deferred-work-see-adrs).
 | Database         | PostgreSQL 16+                            | [ADR 0001](./adr/0001-database-and-orm.md) |
 | ORM              | Prisma 7 (`@prisma/adapter-pg` driver)    | [ADR 0001](./adr/0001-database-and-orm.md) |
 | Auth             | JWT access + refresh, argon2id passwords | [ADR 0002](./adr/0002-auth-strategy.md)    |
-| Authorization    | Resource:action permissions on roles     | [ADR 0003](./adr/0003-permissions-model.md)|
+| Authorization    | Resource:action permissions, fixed role enum | [ADR 0003](./adr/0003-permissions-model.md) (permission strings) + [ADR 0005](./adr/0005-fixed-roles.md) (fixed roles, current) |
+| File storage      | Local disk, behind a `FileStorage` interface | [ADR 0004](./adr/0004-file-storage.md)  |
 | Validation       | class-validator / class-transformer      | Nest idiomatic                               |
 | Tests            | vitest (unit, colocated) + supertest (e2e, `test/`) | Pre-existing scaffold             |
 | Lint/format      | oxlint, prettier                          | Pre-existing scaffold                        |
@@ -33,14 +35,20 @@ graph TD
     App --> Auth[AuthModule]
     App --> Users[UsersModule]
     App --> Departments[DepartmentsModule]
-    App --> Roles[RolesModule]
-    App --> Permissions[PermissionsModule]
+    App --> Folders[FoldersModule]
+    App --> Documents[DocumentsModule]
     Auth --> Users
     Users --> Prisma
     Departments --> Prisma
-    Roles --> Prisma
-    Permissions --> Prisma
+    Folders --> Prisma
+    Documents --> Prisma
+    Documents --> FileStorage[FileStorage local disk]
 ```
+
+Five feature modules — there is no `RolesModule`/`PermissionsModule`;
+a user's role is a plain enum field, and what it grants is a hardcoded map
+(`common/constants/role-permissions.ts`), not something with its own
+module/table/API. See [ADR 0005](./adr/0005-fixed-roles.md).
 
 `PrismaModule` is `@Global()` — every module injects `PrismaService` directly,
 none of them import `PrismaModule` explicitly. `AuthModule` is the only
@@ -90,9 +98,11 @@ Guard order is registration order of the `APP_GUARD` providers in
 | DTO + Pipe                   | Every `dto/*.dto.ts` + global `ValidationPipe`                        |
 | Global exception filter      | `common/filters/http-exception.filter.ts`                             |
 | Interceptor                  | `common/interceptors/response.interceptor.ts`                         |
-| Soft delete                  | `deletedAt` on `Department`/`User` (never hard-deleted)                |
+| Soft delete                  | `deletedAt` on `Department`/`User`/`Document`/`Folder` (never hard-deleted) |
+| Composite (self-referencing tree) | `Department.parent`/`children` and `Folder.parent`/`children` — same shape, reused rather than inventing a second pattern |
 | Idempotent seed              | `prisma/seed.ts` — safe to run on every deploy                        |
 | Shared error mapping         | `common/errors/prisma-error.util.ts` (`rethrowPrismaWriteError`)      |
+| Fixed enum + hardcoded map (not a DB-driven rule table) | `Role` enum + `common/constants/role-permissions.ts` — see [ADR 0005](./adr/0005-fixed-roles.md) for when this is the right call vs. a dynamic table |
 
 ## 6. Data model
 
@@ -100,22 +110,31 @@ Guard order is registration order of the `APP_GUARD` providers in
 erDiagram
     Department ||--o{ Department : "parent (self)"
     Department ||--o{ User : "has"
-    User ||--o{ UserRole : "has"
-    Role ||--o{ UserRole : "granted to"
-    Role ||--o{ RolePermission : "has"
-    Permission ||--o{ RolePermission : "granted via"
     User ||--o{ RefreshToken : "issues"
+    Department ||--o{ Document : "scopes"
+    User ||--o{ Document : "uploads"
+    Folder ||--o{ Folder : "parent (self)"
+    Department ||--o{ Folder : "scopes (display only)"
+    Folder ||--o{ Document : "organizes"
 ```
 
-See `prisma/schema.prisma` — every model has a doc-comment explaining *why*,
+`User.role` is a `Role` enum column (`SOLICITANTE | REVISOR | ADMINISTRADOR`)
+— not a relation, so it doesn't appear as a box in this diagram. See
+`prisma/schema.prisma` — every model has a doc-comment explaining *why*,
 not just its fields. Read it, don't just skim the migration SQL.
+
+`Folder.departmentId` is purely informational display context (e.g. "this
+is Radiología's folder tree") — like `Document.departmentId`, it carries no
+access-control meaning; see [ADR 0005](./adr/0005-fixed-roles.md)'s
+"Explicitly deferred" section for the attribute-based-visibility work this
+is deliberately not doing yet.
 
 Conventions:
 - IDs are UUIDs.
-- Business entities a user can delete (`Department`, `User`) use
-  **soft delete** (`deletedAt`), never `DELETE`. `Role`/`Permission` are
-  configuration, not user content, and are hard-deleted (see
-  `RolesService.remove`).
+- Business entities a user can delete (`Department`, `User`, `Document`,
+  `Folder`) use **soft delete** (`deletedAt`), never `DELETE`. `Folder`
+  deletion re-parents its children to the deleted folder's own parent first
+  (`FoldersService.remove`) so they're never orphaned under a hidden row.
 - Every write path that can hit a Prisma unique/FK constraint goes through
   `rethrowPrismaWriteError()` — one place maps `P2002`/`P2003` to
   `ConflictException`/`BadRequestException`.
@@ -125,7 +144,13 @@ Conventions:
 `departments` is the reference implementation — copy its shape for any new
 module. See the Claude Code skill `.claude/skills/add-backend-module/` at
 the repo root for the exact step-by-step checklist (used to add
-`departments`/`roles`/`permissions`/`users` themselves).
+`departments`/`users`/`documents`/`folders` themselves). Note `users` and
+`documents` deviate from the pure skeleton in module-specific ways
+(documents: file upload/download; users: `role` is a plain enum field, not
+a relation) — read those modules directly rather than assuming 1:1.
+`folders` deviates in one way: `GET /folders` is unpaginated (see
+`ListFoldersQueryDto`'s doc-comment) since the frontend needs the full tree
+to render breadcrumbs/subfolders.
 
 ```
 modules/<name>/
@@ -144,14 +169,22 @@ modules/<name>/
 Not built yet, deliberately, to keep phase 1 small. Each has a documented
 trigger for when to revisit — do not build these speculatively:
 
-- **Documents module** (the actual document management: upload, versioning,
-  storage). This is phase 2 — departments/roles/permissions/users exist
-  first because documents will be permission-checked against them.
+- **Document versioning / replacing a file in place** — today, changing a
+  document's file means delete + re-upload; there is no version history.
+  See the `Document` model's doc-comment and [ADR 0004](./adr/0004-file-storage.md).
+- **Full-text search over document content** — `documents:read` filters by
+  `title` only (`ilike`), never file contents.
+- **S3-compatible storage** — local disk today; [ADR 0004](./adr/0004-file-storage.md)
+  names the exact trigger for swapping in `S3FileStorageService`.
 - **Attribute-based rules** (e.g. "read only documents in my own
   department") — today permissions are role-only, not scoped by data. See
-  [ADR 0003](./adr/0003-permissions-model.md).
-- **Per-department role scoping** — a user has one department + N global
-  roles, not "role X, but only within department Y".
+  [ADR 0005](./adr/0005-fixed-roles.md).
+- **Per-department role scoping** ("Revisor, but only within Radiología")
+  — a user has one role + one department, not a role scoped to a
+  department. See ADR 0005's "Consequences" for what a `departmentId`
+  already gives you without this.
+- **A fourth role / custom roles** — deliberately not built; see
+  `docs/RBAC.md` § "Why isn't there a 4th role".
 - **Audit log module** — who changed what, when. `createdAt`/`updatedAt`
   exist on every model as the minimum; a dedicated append-only audit trail
   is not built yet.
@@ -165,7 +198,7 @@ trigger for when to revisit — do not build these speculatively:
 # 2. cp .env.example .env   # already done if you're reading this after setup
 npm install
 npm run db:migrate     # applies prisma/migrations, generates the client
-npm run db:seed        # idempotent: permission catalog + SUPER_ADMIN + admin user
+npm run db:seed        # idempotent: default department + ADMINISTRADOR admin user
 npm run start:dev
 ```
 

@@ -1,15 +1,12 @@
 /**
- * Single source of truth for every permission the API can check.
- *
- * - `prisma/seed.ts` iterates this object to populate the `permissions`
- *   table (the catalog is seed-only, see docs/RBAC.md).
- * - Controllers reference these constants in `@RequirePermissions(...)`
- *   instead of raw strings, so a typo is a TypeScript error, not a
- *   silent "nobody can ever be granted this" bug.
+ * Single source of truth for every permission the API can check. Which
+ * *role* gets which of these is a separate, hardcoded concern — see
+ * `role-permissions.ts` and docs/adr/0005-fixed-roles.md. This file only
+ * defines what a permission string can even be.
  *
  * Adding a permission for a new module: add a `resource: { action: 'resource:action' }`
- * block below, then re-run `npm run db:seed`. See
- * `.claude/skills/add-backend-module/SKILL.md` for the full checklist.
+ * block below, then grant it to the relevant role(s) in `ROLE_PERMISSIONS`.
+ * See `.claude/skills/add-backend-module/SKILL.md` for the full checklist.
  */
 export const PERMISSIONS = {
   departments: {
@@ -18,19 +15,23 @@ export const PERMISSIONS = {
     update: 'departments:update',
     delete: 'departments:delete',
   },
-  roles: {
-    read: 'roles:read',
-    manage: 'roles:manage', // create/update/delete a role + assign or revoke its permissions
-  },
-  permissions: {
-    read: 'permissions:read',
-  },
   users: {
     create: 'users:create',
     read: 'users:read',
     update: 'users:update',
     delete: 'users:delete',
-    assignRoles: 'users:assign-roles',
+  },
+  documents: {
+    create: 'documents:create',
+    read: 'documents:read',
+    update: 'documents:update',
+    delete: 'documents:delete',
+  },
+  folders: {
+    create: 'folders:create',
+    read: 'folders:read',
+    update: 'folders:update',
+    delete: 'folders:delete',
   },
 } as const;
 
@@ -39,7 +40,7 @@ type PermissionValues<T> = T extends string ? T : { [K in keyof T]: PermissionVa
 /** Union of every valid `"resource:action"` permission string. */
 export type PermissionKey = PermissionValues<typeof PERMISSIONS>;
 
-/** Flat list, e.g. for the seed script or an admin "list all permissions" view. */
+/** Flat list of every permission that exists. */
 export const ALL_PERMISSIONS: PermissionKey[] = Object.values(PERMISSIONS).flatMap(
   (group) => Object.values(group) as PermissionKey[],
 );
