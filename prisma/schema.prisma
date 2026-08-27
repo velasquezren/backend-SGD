@@ -1,0 +1,158 @@
+// SGD Montalvo — Prisma schema.
+//
+// Conventions (see backend/docs/RBAC.md and backend/docs/ARCHITECTURE.md):
+// - Every business entity that can be referenced elsewhere gets `createdAt`
+//   / `updatedAt`. Entities a user can delete get `deletedAt` (soft delete)
+//   instead of a hard `onDelete: Cascade` — this is a document-management
+//   system for a clinic, history must never silently disappear.
+// - Join tables are explicit models (not implicit Prisma m-n) so we can add
+//   metadata (e.g. `assignedAt`) later without a breaking migration.
+// - IDs are UUIDs (cuid would also work; UUID is chosen for interop with
+//   external systems / future document storage references).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Prisma 7: the connection string is NOT set here anymore. The CLI
+// (migrate/studio/seed) reads it from `prisma.config.ts`; the running app
+// reads it via `PrismaService`, which passes it to the `@prisma/adapter-pg`
+// driver adapter. See docs/adr/0001-database-and-orm.md.
+datasource db {
+  provider = "postgresql"
+}
+
+/// A clinic department (e.g. Radiología, Admisión, Facturación).
+/// Self-referencing `parent` so an org chart / hierarchy can be introduced
+/// later without a schema change — do not build hierarchy UI/logic until a
+/// real need shows up (YAGNI), the column just avoids a future migration.
+model Department {
+  id          String  @id @default(uuid())
+  name        String
+  code        String  @unique
+  description String?
+  isActive    Boolean @default(true)
+
+  parentId String?
+  parent   Department?  @relation("DepartmentHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children Department[] @relation("DepartmentHierarchy")
+
+  users User[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([deletedAt])
+  @@map("departments")
+}
+
+/// A system user (clinic employee). Authentication + RBAC identity.
+model User {
+  id           String  @id @default(uuid())
+  email        String  @unique
+  passwordHash String
+  firstName    String
+  lastName     String
+  isActive     Boolean @default(true)
+
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  roles         UserRole[]
+  refreshTokens RefreshToken[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([departmentId])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+/// A named collection of permissions (e.g. SUPER_ADMIN, DOCUMENT_MANAGER).
+/// `isSystem` roles are seeded and cannot be deleted/renamed via the API —
+/// see docs/RBAC.md.
+model Role {
+  id          String  @id @default(uuid())
+  name        String  @unique
+  description String?
+  isSystem    Boolean @default(false)
+
+  permissions RolePermission[]
+  users       UserRole[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("roles")
+}
+
+/// The permission catalog. Rows are seed-only (see prisma/seed.ts) — the API
+/// never lets a client invent a permission string, because the
+/// PermissionsGuard only understands permissions that exist in this table
+/// (loaded into a role). `resource` + `action` are kept as separate columns
+/// (not just `key`) so they stay individually queryable/groupable, e.g. to
+/// render "all actions available on `departments`" in an admin UI.
+model Permission {
+  id          String  @id @default(uuid())
+  resource    String
+  action      String
+  /// Convenience `resource:action` string, kept in sync by the seed script.
+  key         String  @unique
+  description String?
+
+  roles RolePermission[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([resource, action])
+  @@map("permissions")
+}
+
+/// Join table: which permissions a role grants.
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  assignedAt DateTime @default(now())
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+/// Join table: which roles a user has. Deliberately global (not
+/// department-scoped) for phase 1 — see docs/adr/0003-permissions-model.md
+/// for when/how to introduce per-department role scoping.
+model UserRole {
+  userId String
+  roleId String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  assignedAt DateTime @default(now())
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+/// Hashed refresh tokens, so a login session can be rotated and revoked
+/// (logout, password change, compromise) without a full session-store
+/// subsystem. Access tokens stay stateless; only refresh tokens touch the DB.
+model RefreshToken {
+  id         String    @id @default(uuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}

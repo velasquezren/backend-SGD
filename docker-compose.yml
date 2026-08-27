@@ -1,0 +1,20 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sgd
+      POSTGRES_PASSWORD: sgd
+      POSTGRES_DB: sgd_montalvo
+    ports:
+      - '5432:5432'
+    volumes:
+      - sgd_montalvo_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U sgd -d sgd_montalvo']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  sgd_montalvo_db:
