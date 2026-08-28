@@ -5,9 +5,27 @@ import { registerAs } from '@nestjs/config';
  * Typed, namespaced config factories consumed via `ConfigService.get`.
  * Keep raw `process.env` reads confined to this file and `env.validation.ts`.
  */
+/**
+ * `undefined` — not an empty array — means "no allowlist configured."
+ * Matters because `[]` is truthy in JS: `app.setup.ts` does
+ * `corsOrigins ? { origin: corsOrigins } : undefined`, so an empty array
+ * would allow *zero* origins instead of falling back to "allow any" —
+ * exactly what a blank `CORS_ORIGIN=` (present but empty, as in
+ * `.env.example`) would produce without this explicit length check.
+ */
+function parseCorsOrigins(value: string | undefined): string[] | undefined {
+  const origins = value?.split(',').map((origin) => origin.trim()).filter(Boolean) ?? [];
+  return origins.length > 0 ? origins : undefined;
+}
+
 export const appConfig = registerAs('app', () => ({
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: Number(process.env.PORT ?? 3000),
+  // Comma-separated allowlist, e.g. "https://sgd.example.com,https://sgd-staging.example.com".
+  // Empty/unset (the local-dev default) means "reflect any origin" — see
+  // `app.setup.ts`. Set this in every real deployment; a wide-open CORS
+  // policy on a publicly reachable API is a real gap, not a convenience.
+  corsOrigins: parseCorsOrigins(process.env.CORS_ORIGIN),
 }));
 
 export const databaseConfig = registerAs('database', () => ({

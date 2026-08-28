@@ -1,0 +1,12 @@
+# Reverse proxy + automatic HTTPS (Let's Encrypt) for the API. Replace the
+# domain below with the real subdomain you pointed at this VPS's IP (an A
+# record, e.g. api -> 203.0.113.10) — Caddy issues/renews the certificate
+# for it automatically the first time it starts, no manual certbot step.
+#
+# Needs ports 80 (HTTP-01 challenge + redirect) and 443 (HTTPS) reachable
+# from the internet — open them in the VPS's firewall (ufw/iptables/cloud
+# provider security group) if one is active.
+
+api.REPLACE-WITH-YOUR-DOMAIN.io {
+	reverse_proxy api:3000
+}

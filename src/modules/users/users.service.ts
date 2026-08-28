@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import type { Prisma, User } from '@prisma/client';
+import type { Prisma, Role, User } from '@prisma/client';
 import { PaginatedResponseDto } from '../../common/dto/paginated-response.dto.js';
 import { rethrowPrismaWriteError } from '../../common/errors/prisma-error.util.js';
 import { hashPassword } from '../../common/utils/password.util.js';
@@ -12,6 +12,11 @@ export type SafeUser = Omit<User, 'passwordHash'>;
 
 /** Everything `AuthService` needs to verify a login and build a JWT payload — `role` is a plain column, no relation to include. */
 export type UserForAuth = User;
+
+export interface UserStats {
+  total: number;
+  byRole: Record<Role, number>;
+}
 
 @Injectable()
 export class UsersService {
@@ -115,6 +120,21 @@ export class UsersService {
       this.prisma.user.update({ where: { id }, data: { deletedAt: new Date(), isActive: false } }),
       this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
     ]);
+  }
+
+  /** Admin-only (same guard as the rest of this controller) — powers the dashboard's users-by-role chart. */
+  async getStats(): Promise<UserStats> {
+    const [total, byRoleRaw] = await Promise.all([
+      this.prisma.user.count({ where: { deletedAt: null } }),
+      this.prisma.user.groupBy({ by: ['role'], where: { deletedAt: null }, _count: { _all: true } }),
+    ]);
+
+    const byRole = { SOLICITANTE: 0, REVISOR: 0, ADMINISTRADOR: 0 } as Record<Role, number>;
+    for (const row of byRoleRaw) {
+      byRole[row.role] = row._count._all;
+    }
+
+    return { total, byRole };
   }
 
   private async assertExists(id: string): Promise<void> {

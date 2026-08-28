@@ -104,6 +104,9 @@ modules/<name>/
 - Run `npm run lint && npm run build && npm test && npm run test:e2e`
   before considering a change done.
 
+Deploying this (VPS + Docker + Caddy, frontend on Vercel): see
+`docs/DEPLOYMENT.md` — not the setup below, which is local dev only.
+
 ## Local setup
 
 ```bash

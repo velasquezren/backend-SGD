@@ -38,6 +38,8 @@ model Department {
   users     User[]
   documents Document[]
   folders   Folder[]
+  documentShares DocumentShare[]
+  folderShares   FolderShare[]
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -76,6 +78,15 @@ model User {
 
   refreshTokens     RefreshToken[]
   uploadedDocuments Document[]
+  auditLogs         AuditLog[]
+  // Each pair needs an explicit, matching `@relation(name)` on both sides:
+  // `User` has two distinct relations to `DocumentShare` (recipient vs.
+  // who granted it), so Prisma can't infer which is which from the types
+  // alone — same reasoning for the `Folder*` pair below.
+  documentShares        DocumentShare[] @relation("DocumentShareTarget")
+  documentSharesCreated DocumentShare[] @relation("DocumentShareSharedBy")
+  folderShares          FolderShare[]   @relation("FolderShareTarget")
+  folderSharesCreated   FolderShare[]   @relation("FolderShareSharedBy")
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -104,12 +115,13 @@ model RefreshToken {
 
 /// A folder to organize documents — same self-relation shape as
 /// `Department` (this project's one existing hierarchy pattern, reused
-/// rather than inventing a second one). Optionally tied to a `Department`
-/// just for display context (e.g. "this is Radiología's folder tree");
-/// that link carries no access-control meaning — see
-/// docs/adr/0003-permissions-model.md / 0005-fixed-roles.md's "Explicitly
-/// deferred" sections for the attribute-based-visibility work this is
-/// deliberately not doing yet.
+/// rather than inventing a second one). `departmentId` is the folder's
+/// **owning department** and DOES carry access-control meaning as of
+/// [ADR 0006](./docs/adr/0006-department-scoped-visibility.md), which
+/// supersedes 0005's "Explicitly deferred" note on this: a folder (and
+/// everything nested inside it) is visible only to its owning department
+/// and ADMINISTRADOR, unless explicitly shared — see `FolderShare` and
+/// `SharingService` (`src/modules/sharing/sharing.service.ts`).
 model Folder {
   id   String @id @default(uuid())
   name String
@@ -122,6 +134,7 @@ model Folder {
   department   Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
 
   documents Document[]
+  shares    FolderShare[]
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -137,6 +150,13 @@ model Folder {
 /// (re-uploading means deleting and creating a new one), no full-text
 /// indexing/search beyond `title`. See docs/adr/0004-file-storage.md for
 /// why bytes live on local disk for now and what the upgrade path is.
+///
+/// `departmentId` is this document's **owning department** and gates who
+/// can see it — see [ADR 0006](./docs/adr/0006-department-scoped-visibility.md).
+/// Required on create (`CreateDocumentDto`); still nullable in the DB
+/// because rows created before ADR 0006 may not have one — those are
+/// ADMINISTRADOR-only until assigned, not visible to everyone (the safe
+/// default, not the old "no access control" behavior).
 model Document {
   id          String  @id @default(uuid())
   title       String
@@ -161,6 +181,8 @@ model Document {
   uploadedById String?
   uploadedBy   User?   @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
 
+  shares DocumentShare[]
+
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -169,4 +191,98 @@ model Document {
   @@index([folderId])
   @@index([deletedAt])
   @@map("documents")
+}
+
+/// Append-only activity trail — who did what, when. Written by
+/// `AuditLogInterceptor` (see `common/interceptors/audit-log.interceptor.ts`)
+/// for routes tagged `@AuditLog(resourceType, action)`, never edited or
+/// soft-deleted after the fact (no `updatedAt`/`deletedAt` — an audit trail
+/// that could be silently altered isn't one). `actorEmail` is a snapshot
+/// taken at write time so a row still reads clearly after the actor account
+/// is deleted (`actorId` goes null via `onDelete: SetNull`, `actorEmail`
+/// doesn't). See docs/ARCHITECTURE.md §8 — this was deliberately deferred
+/// until now.
+model AuditLog {
+  id String @id @default(uuid())
+
+  actorId    String?
+  actor      User?   @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String
+
+  /// `"resource:action"`, matching the permission-key shape in
+  /// `common/constants/permissions.ts` (e.g. `"documents:create"`).
+  action       String
+  resourceType String
+  resourceId   String?
+
+  /// Small free-form context (e.g. `{ method, path }`) — not a second
+  /// source of truth for anything queried elsewhere, purely diagnostic.
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([resourceType, resourceId])
+  @@index([actorId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+/// Grants read-only access to a `Document` beyond its owning department
+/// (`Document.departmentId`) or ADMINISTRADOR, who always sees everything.
+/// See [ADR 0006](./docs/adr/0006-department-scoped-visibility.md).
+/// Exactly one of `departmentId`/`userId` is set — enforced by
+/// `CreateShareDto` (`modules/sharing/dto/`), not a DB constraint; no other
+/// model in this schema uses one either. Read-only by design: a share
+/// never grants update/delete/re-share rights — see `SharingService.isOwner`,
+/// which every write path checks instead of this table.
+model DocumentShare {
+  id         String    @id @default(uuid())
+  documentId String
+  document   Document  @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  // Unnamed — `Department` has exactly one relation to `DocumentShare`,
+  // no ambiguity to resolve.
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  userId       String?
+  user         User?       @relation("DocumentShareTarget", fields: [userId], references: [id], onDelete: Cascade)
+
+  sharedById String?
+  sharedBy   User?   @relation("DocumentShareSharedBy", fields: [sharedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@unique([documentId, departmentId])
+  @@unique([documentId, userId])
+  @@index([departmentId])
+  @@index([userId])
+  @@map("document_shares")
+}
+
+/// Same shape as `DocumentShare`, for `Folder` — sharing a folder shares
+/// everything nested inside it too (every document and every descendant
+/// subfolder), computed by `SharingService.getAccessibleFolderIds`, not
+/// stored — a folder inside a shared folder has no `FolderShare` row of
+/// its own.
+model FolderShare {
+  id       String @id @default(uuid())
+  folderId String
+  folder   Folder @relation(fields: [folderId], references: [id], onDelete: Cascade)
+
+  // Unnamed — same reasoning as `DocumentShare.department`.
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  userId       String?
+  user         User?       @relation("FolderShareTarget", fields: [userId], references: [id], onDelete: Cascade)
+
+  sharedById String?
+  sharedBy   User?   @relation("FolderShareSharedBy", fields: [sharedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@unique([folderId, departmentId])
+  @@unique([folderId, userId])
+  @@index([departmentId])
+  @@index([userId])
+  @@map("folder_shares")
 }

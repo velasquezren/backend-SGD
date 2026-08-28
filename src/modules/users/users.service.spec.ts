@@ -70,4 +70,18 @@ describe('UsersService', () => {
       });
     });
   });
+
+  describe('getStats', () => {
+    it('fills in every role, including ones with zero users', async () => {
+      prisma.user.count.mockResolvedValue(3);
+      prisma.user.groupBy.mockResolvedValue([
+        { role: 'ADMINISTRADOR', _count: { _all: 1 } },
+        { role: 'SOLICITANTE', _count: { _all: 2 } },
+      ] as never);
+
+      const stats = await service.getStats();
+
+      expect(stats).toEqual({ total: 3, byRole: { SOLICITANTE: 2, REVISOR: 0, ADMINISTRADOR: 1 } });
+    });
+  });
 });
