@@ -1,0 +1,88 @@
+# Production deploy on the VPS — NOT for local dev (see docker-compose.yml
+# for that: a disposable Postgres only, no api/caddy services). Run with:
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Every service gets a hard memory/CPU ceiling. This box also runs the CRM
+# (native, top priority) — these limits are the actual protection, enforced
+# by the kernel cgroup, not a suggestion: if the SGD stack tries to exceed
+# its ceiling, it gets throttled/OOM-killed within its own container
+# (restarted per `restart: unless-stopped`), never eating into what the CRM
+# needs. `mem_limit`/`cpus` (not `deploy.resources.limits`) on purpose —
+# the `deploy:` key is a Swarm construct; plain `docker compose up` ignores
+# it in most versions, `mem_limit`/`cpus` are what's actually honored here.
+#
+# Budget for a 1 CPU / 4GB host (SGD's slice — the rest is the CRM's,
+# always): db 512M/0.4 cpu, api 384M/0.4 cpu, caddy 128M/0.1 cpu ≈ 1GB /
+# 0.9 cpu ceiling, leaving 3GB+ and headroom on the core for the CRM + OS.
+# Tune down further if the CRM ever needs more; these are conservative
+# starting points, not a target to fill.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: .env.db
+    # Conservative for a constrained box — Postgres' own defaults size
+    # `shared_buffers` off detected host memory, which on a *shared* 4GB
+    # host massively over-allocates for what's actually this stack's slice.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=30
+      - -c
+      - work_mem=4MB
+    volumes:
+      - sgd_montalvo_prod_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+    cpus: 0.4
+    # No `ports:` — reachable only from other containers on this compose's
+    # own network, never from the host or the public internet. Keeps this
+    # fully separate from the CRM's own (native, unrelated) Postgres, even
+    # though both happen to be Postgres — no shared instance, no shared
+    # port, no way for one to affect the other's data or connections.
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: .env.production
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      # Uploaded documents (LocalFileStorageService, see
+      # docs/adr/0004-file-storage.md) — must survive container
+      # rebuilds/redeploys, so this is a named volume, not container-local.
+      - sgd_montalvo_prod_storage:/app/storage
+    expose:
+      - '3000'
+    mem_limit: 384m
+    cpus: 0.4
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    mem_limit: 128m
+    cpus: 0.1
+
+volumes:
+  sgd_montalvo_prod_db:
+  sgd_montalvo_prod_storage:
+  caddy_data:
+  caddy_config:

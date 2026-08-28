@@ -1,9 +1,13 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { buildFolder } from '../../testing/fixtures.js';
+import { buildAuthenticatedUser, buildFolder } from '../../testing/fixtures.js';
 import { createMockPrismaService, type MockPrismaService } from '../../testing/prisma-mock.util.js';
+import { SharingService } from '../sharing/sharing.service.js';
 import { FoldersService } from './folders.service.js';
+
+// ADMINISTRADOR by default — see the identical note in documents.service.spec.ts.
+const actor = buildAuthenticatedUser({ role: 'ADMINISTRADOR', departmentId: null });
 
 describe('FoldersService', () => {
   let service: FoldersService;
@@ -11,15 +15,15 @@ describe('FoldersService', () => {
 
   beforeEach(() => {
     prisma = createMockPrismaService();
-    service = new FoldersService(prisma);
+    service = new FoldersService(prisma, new SharingService(prisma));
   });
 
   describe('create', () => {
     it('creates a top-level folder', async () => {
-      const dto = { name: 'Radiología' };
+      const dto = { name: 'Radiología', departmentId: 'dept-1' };
       prisma.folder.create.mockResolvedValue(buildFolder(dto));
 
-      const result = await service.create(dto);
+      const result = await service.create(dto, actor);
 
       expect(prisma.folder.create).toHaveBeenCalledWith({ data: dto });
       expect(result).toMatchObject(dto);
@@ -28,7 +32,9 @@ describe('FoldersService', () => {
     it('validates the parent folder exists before creating', async () => {
       prisma.folder.findFirst.mockResolvedValue(null);
 
-      await expect(service.create({ name: 'Sub', parentId: 'missing' })).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        service.create({ name: 'Sub', parentId: 'missing', departmentId: 'dept-1' }, actor),
+      ).rejects.toBeInstanceOf(NotFoundException);
       expect(prisma.folder.create).not.toHaveBeenCalled();
     });
 
@@ -39,7 +45,9 @@ describe('FoldersService', () => {
       });
       prisma.folder.create.mockRejectedValue(error);
 
-      await expect(service.create({ name: 'Radiología' })).rejects.toMatchObject({ status: 400 });
+      await expect(service.create({ name: 'Radiología', departmentId: 'dept-1' }, actor)).rejects.toMatchObject({
+        status: 400,
+      });
     });
   });
 
@@ -47,8 +55,17 @@ describe('FoldersService', () => {
     it('throws NotFoundException when the folder does not exist or is soft-deleted', async () => {
       prisma.folder.findFirst.mockResolvedValue(null);
 
-      await expect(service.findOne('missing-id')).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.findOne('missing-id', actor)).rejects.toBeInstanceOf(NotFoundException);
       expect(prisma.folder.findFirst).toHaveBeenCalledWith({ where: { id: 'missing-id', deletedAt: null } });
+    });
+
+    it('throws NotFoundException (not forbidden) for a folder outside the caller\'s access', async () => {
+      const solicitante = buildAuthenticatedUser({ departmentId: 'dept-1' });
+      prisma.folder.findFirst.mockResolvedValue(buildFolder({ id: '1', departmentId: 'dept-2', parentId: null }));
+      prisma.folder.findMany.mockResolvedValue([{ id: '1', parentId: null, departmentId: 'dept-2' }] as never);
+      prisma.folderShare.findMany.mockResolvedValue([]);
+
+      await expect(service.findOne('1', solicitante)).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 
@@ -56,7 +73,7 @@ describe('FoldersService', () => {
     it('rejects a folder becoming its own parent', async () => {
       prisma.folder.findFirst.mockResolvedValue(buildFolder({ id: '1' }));
 
-      await expect(service.update('1', { parentId: '1' })).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.update('1', { parentId: '1' }, actor)).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.folder.update).not.toHaveBeenCalled();
     });
 
@@ -69,7 +86,7 @@ describe('FoldersService', () => {
         return Promise.resolve(null);
       }) as never);
 
-      await expect(service.update('1', { parentId: '2' })).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.update('1', { parentId: '2' }, actor)).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.folder.update).not.toHaveBeenCalled();
     });
   });
@@ -79,7 +96,7 @@ describe('FoldersService', () => {
       prisma.folder.findFirst.mockResolvedValue(buildFolder({ id: '1', parentId: 'root' }));
       prisma.$transaction.mockImplementation(((ops: unknown[]) => Promise.resolve(ops)) as never);
 
-      await service.remove('1');
+      await service.remove('1', actor);
 
       expect(prisma.folder.updateMany).toHaveBeenCalledWith({
         where: { parentId: '1' },

@@ -75,12 +75,44 @@ every request) at the cost of that staleness window.
 | folders        | read    | `folders:read`        | every role |
 | folders        | update  | `folders:update`      | admin only |
 | folders        | delete  | `folders:delete`      | admin only, soft delete (children are re-parented, not orphaned — see `FoldersService.remove`) |
+| audit          | read    | `audit:read`          | admin only. No `create`/`update`/`delete` — rows are written internally by `AuditLogInterceptor`, never through a user-facing route |
 
 `GET /users/me` requires no permission beyond a valid session (any
 authenticated user reads their own profile).
 
 `GET /folders` is unpaginated — see `ListFoldersQueryDto`'s doc-comment;
 the frontend builds the folder tree client-side from the full list.
+
+## Visibility scoping (documents/folders) — layered on top of the table above
+
+The permission catalog above answers "can this role do this *kind* of
+action at all." For `documents`/`folders` there's a second, independent
+layer answering "can this *specific* user see/write *this* row" — see
+[ADR 0006](./adr/0006-department-scoped-visibility.md) for the full
+reasoning, `SharingService`
+(`src/modules/sharing/sharing.service.ts`) for the implementation.
+
+- **Read** (`documents:read`/`folders:read`): a row is visible if its
+  `departmentId` matches the caller's own, it's directly shared with the
+  caller's department or the caller by id (`DocumentShare`/`FolderShare`),
+  it's inside a folder that's shared (cascades to all contents,
+  arbitrarily deep), or the caller is `ADMINISTRADOR`. A row failing this
+  check 404s — never 403 — same as a row that doesn't exist.
+- **Write** (`update`/`delete`, and managing a resource's own shares): the
+  role permission from the table above is necessary but **not
+  sufficient** — the caller must also be in the resource's *owning*
+  department (or `ADMINISTRADOR`). A share never satisfies this, by
+  design: sharing is read-only. `SharingService.isOwner` is the one place
+  this check lives; every mutating method in
+  `DocumentsService`/`FoldersService` calls it in addition to
+  `@RequirePermissions`.
+- `documents:create`/`folders:create` also check the *target folder's*
+  ownership when uploading/creating into one (`assertCanWriteToFolder`) —
+  read access to a folder via a share doesn't let you put something new
+  inside it.
+- A `departmentId: null` row (only possible on data created before
+  ADR 0006 — new creates require one) is **ADMINISTRADOR-only**, not
+  visible to everyone.
 
 ## Adding a new permission
 
@@ -101,10 +133,12 @@ when the permission belongs to a brand new module, not an existing one.
 
 `UpdateUserDto` deliberately omits `password` (see its doc-comment). Password
 changes are a distinct, self-service flow (needs the *current* password,
-belongs under `/auth`, not `/users`) and are out of scope for phase 1 — an
-admin cannot silently set another user's password through `PATCH /users/:id`
-today. Add `POST /auth/change-password` when this is needed; do not add a
-`password` field back onto `UpdateUserDto`.
+belongs under `/auth`, not `/users`) — an admin cannot silently set another
+user's password through `PATCH /users/:id`. This is now built:
+`POST /auth/change-password` (`AuthService.changePassword`), requires the
+caller's current password, revokes every outstanding refresh token on
+success. Do not add a `password` field back onto `UpdateUserDto` as a
+shortcut around this.
 
 ## Why isn't there a 4th role / a "custom role" feature?
 

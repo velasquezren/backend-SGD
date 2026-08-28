@@ -17,6 +17,10 @@ const DURATION_MESSAGE = 'must be an ms-style duration, e.g. "15m" or "30d"';
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
+  // Comma-separated allowlist of origins allowed to call this API. Optional
+  // — undefined means "allow any origin" (fine for local dev, never for a
+  // real deployment). See `configuration.ts`'s `appConfig.corsOrigins`.
+  CORS_ORIGIN: z.string().optional(),
 
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
 

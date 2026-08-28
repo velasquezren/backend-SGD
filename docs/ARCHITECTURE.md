@@ -8,9 +8,10 @@
 
 The backend for Clínica Montalvo's document management system (SGD):
 departments, users (with a fixed role — Solicitante/Revisor/Administrador,
-see [ADR 0005](./adr/0005-fixed-roles.md)), authentication, and document
-management (upload/list/download/delete). No versioning or full-text
-search yet — see [§8 Deferred work](#8-deferred-work-see-adrs).
+see [ADR 0005](./adr/0005-fixed-roles.md)), authentication, document
+management (upload/list/download/delete), and an append-only audit trail
+of who did what and when. No versioning or full-text search yet — see
+[§8 Deferred work](#8-deferred-work-see-adrs).
 
 ## 2. Stack
 
@@ -23,6 +24,7 @@ search yet — see [§8 Deferred work](#8-deferred-work-see-adrs).
 | Authorization    | Resource:action permissions, fixed role enum | [ADR 0003](./adr/0003-permissions-model.md) (permission strings) + [ADR 0005](./adr/0005-fixed-roles.md) (fixed roles, current) |
 | File storage      | Local disk, behind a `FileStorage` interface | [ADR 0004](./adr/0004-file-storage.md)  |
 | Validation       | class-validator / class-transformer      | Nest idiomatic                               |
+| Security/perf hardening | `helmet` (headers), `compression` (gzip), `@nestjs/throttler` (rate limiting, 5/min on login) | Added alongside the audit-log module — see `app.setup.ts`/`app.module.ts` |
 | Tests            | vitest (unit, colocated) + supertest (e2e, `test/`) | Pre-existing scaffold             |
 | Lint/format      | oxlint, prettier                          | Pre-existing scaffold                        |
 
@@ -37,18 +39,35 @@ graph TD
     App --> Departments[DepartmentsModule]
     App --> Folders[FoldersModule]
     App --> Documents[DocumentsModule]
+    App --> AuditLog[AuditLogModule]
     Auth --> Users
     Users --> Prisma
     Departments --> Prisma
     Folders --> Prisma
+    Folders --> Sharing[SharingModule]
     Documents --> Prisma
+    Documents --> Sharing
     Documents --> FileStorage[FileStorage local disk]
+    AuditLog --> Prisma
+    Sharing --> Prisma
 ```
 
-Five feature modules — there is no `RolesModule`/`PermissionsModule`;
+Seven feature modules — there is no `RolesModule`/`PermissionsModule`;
 a user's role is a plain enum field, and what it grants is a hardcoded map
 (`common/constants/role-permissions.ts`), not something with its own
 module/table/API. See [ADR 0005](./adr/0005-fixed-roles.md).
+
+`AuditLogModule` is written to by `AuditLogInterceptor` (global, registered
+in `app.setup.ts`), not by the other feature modules calling it directly —
+a controller route opts in with `@AuditLog(resourceType, action)` and the
+interceptor does the rest. See §4 and §7 below.
+
+`SharingModule` has no controller of its own — `SharingService` is the one
+place department-scoped visibility and share management are computed
+(see [ADR 0006](./adr/0006-department-scoped-visibility.md) and
+`docs/RBAC.md` § "Visibility scoping"); `DocumentsModule`/`FoldersModule`
+import it and expose `:id/shares` routes on their own controllers instead
+of a separate top-level `/shares` resource.
 
 `PrismaModule` is `@Global()` — every module injects `PrismaService` directly,
 none of them import `PrismaModule` explicitly. `AuthModule` is the only
@@ -61,14 +80,19 @@ credentials; nothing imports `AuthModule` back, so there is no cycle.
 sequenceDiagram
     participant C as Client
     participant P as ValidationPipe (global)
+    participant G0 as ThrottlerGuard
     participant G1 as JwtAuthGuard
     participant G2 as PermissionsGuard
     participant Ctrl as Controller
     participant Svc as Service
     participant DB as PrismaService
+    participant I1 as ResponseInterceptor
+    participant I2 as AuditLogInterceptor
 
     C->>P: HTTP request
-    P->>G1: parsed + validated DTO
+    P->>G0: parsed + validated DTO
+    G0->>G0: over the per-route limit? reject 429
+    G0->>G1: next()
     G1->>G1: @Public()? skip. Else verify JWT -> request.user
     G1->>G2: next()
     G2->>G2: @RequirePermissions()? check request.user.permissions
@@ -77,15 +101,24 @@ sequenceDiagram
     Svc->>DB: prisma.<model>.<op>()
     DB-->>Svc: result / Prisma error
     Svc-->>Ctrl: domain result or NestJS HttpException
-    Ctrl-->>C: via ResponseInterceptor { data, timestamp } or HttpExceptionFilter { statusCode, error, message, ... }
+    Ctrl-->>I2: raw return value
+    I2->>I2: @AuditLog()? fire-and-forget prisma.auditLog.create(), pass value through unchanged
+    I2-->>I1: same value
+    I1-->>C: { data, timestamp } or HttpExceptionFilter { statusCode, error, message, ... }
 ```
 
-Everything cross-cutting (prefix, CORS, pipes, filter, interceptor) is wired
-in **one place**: `src/app.setup.ts`. `main.ts` (real server) and every
-`test/*.e2e-spec.ts` call it — never add a global concern only to `main.ts`.
+Everything cross-cutting (prefix, CORS, security headers, compression,
+pipes, filter, interceptors) is wired in **one place**: `src/app.setup.ts`.
+`main.ts` (real server) and every `test/*.e2e-spec.ts` call it — never add
+a global concern only to `main.ts`.
 
 Guard order is registration order of the `APP_GUARD` providers in
-`app.module.ts`: `JwtAuthGuard` always runs before `PermissionsGuard`.
+`app.module.ts`: `ThrottlerGuard` runs first (reject an over-limit request
+before spending anything on it), then `JwtAuthGuard`, then
+`PermissionsGuard`. Interceptor order is registration order in
+`app.setup.ts`'s `useGlobalInterceptors()` call: `ResponseInterceptor` is
+outer (last to touch the response), `AuditLogInterceptor` is inner (closer
+to the controller, so it sees the raw return value before it's wrapped).
 
 ## 5. Design patterns used (and where)
 
@@ -97,7 +130,8 @@ Guard order is registration order of the `APP_GUARD` providers in
 | Decorator                    | `common/decorators/{current-user,require-permissions,public}.decorator.ts` |
 | DTO + Pipe                   | Every `dto/*.dto.ts` + global `ValidationPipe`                        |
 | Global exception filter      | `common/filters/http-exception.filter.ts`                             |
-| Interceptor                  | `common/interceptors/response.interceptor.ts`                         |
+| Interceptor                  | `common/interceptors/response.interceptor.ts`, `common/interceptors/audit-log.interceptor.ts` |
+| Observer (fire-and-forget side effect) | `AuditLogInterceptor` → `AuditLogService.record()` — never awaited by the request/response cycle, never fails it either |
 | Soft delete                  | `deletedAt` on `Department`/`User`/`Document`/`Folder` (never hard-deleted) |
 | Composite (self-referencing tree) | `Department.parent`/`children` and `Folder.parent`/`children` — same shape, reused rather than inventing a second pattern |
 | Idempotent seed              | `prisma/seed.ts` — safe to run on every deploy                        |
@@ -111,23 +145,31 @@ erDiagram
     Department ||--o{ Department : "parent (self)"
     Department ||--o{ User : "has"
     User ||--o{ RefreshToken : "issues"
-    Department ||--o{ Document : "scopes"
+    Department ||--o{ Document : "owns (access-scoping)"
     User ||--o{ Document : "uploads"
     Folder ||--o{ Folder : "parent (self)"
-    Department ||--o{ Folder : "scopes (display only)"
+    Department ||--o{ Folder : "owns (access-scoping)"
     Folder ||--o{ Document : "organizes"
+    User ||--o{ AuditLog : "acts (actorId, nullable)"
+    Document ||--o{ DocumentShare : "shared via"
+    Folder ||--o{ FolderShare : "shared via"
 ```
+
+`AuditLog` has no soft-delete/update columns and no reverse dependency from
+any other model — it is written once, read many times, and never edited.
 
 `User.role` is a `Role` enum column (`SOLICITANTE | REVISOR | ADMINISTRADOR`)
 — not a relation, so it doesn't appear as a box in this diagram. See
 `prisma/schema.prisma` — every model has a doc-comment explaining *why*,
 not just its fields. Read it, don't just skim the migration SQL.
 
-`Folder.departmentId` is purely informational display context (e.g. "this
-is Radiología's folder tree") — like `Document.departmentId`, it carries no
-access-control meaning; see [ADR 0005](./adr/0005-fixed-roles.md)'s
-"Explicitly deferred" section for the attribute-based-visibility work this
-is deliberately not doing yet.
+`Folder.departmentId`/`Document.departmentId` are each their model's
+**owning department** and gate read/write access — see
+[ADR 0006](./adr/0006-department-scoped-visibility.md), which supersedes
+ADR 0005's "Explicitly deferred" note calling this "purely informational."
+`DocumentShare`/`FolderShare` (`modules/sharing/`) grant read-only access
+beyond the owning department — see `docs/RBAC.md` § "Visibility scoping"
+for the full rule and `SharingService` for where it's computed.
 
 Conventions:
 - IDs are UUIDs.
@@ -150,7 +192,13 @@ the repo root for the exact step-by-step checklist (used to add
 a relation) — read those modules directly rather than assuming 1:1.
 `folders` deviates in one way: `GET /folders` is unpaginated (see
 `ListFoldersQueryDto`'s doc-comment) since the frontend needs the full tree
-to render breadcrumbs/subfolders.
+to render breadcrumbs/subfolders. `audit-log` deviates the most: it has no
+`create`/`update` DTO or route (writes happen only via
+`AuditLogInterceptor`, tagged onto other modules' routes with
+`@AuditLog(resourceType, action)` — see `common/decorators/audit-log.decorator.ts`),
+so it's read-only from the controller's perspective. `sharing` has no
+controller at all — `SharingService` is imported by `documents`/`folders`,
+whose own controllers expose the `:id/shares` routes; see §3.
 
 ```
 modules/<name>/
@@ -176,20 +224,27 @@ trigger for when to revisit — do not build these speculatively:
   `title` only (`ilike`), never file contents.
 - **S3-compatible storage** — local disk today; [ADR 0004](./adr/0004-file-storage.md)
   names the exact trigger for swapping in `S3FileStorageService`.
-- **Attribute-based rules** (e.g. "read only documents in my own
-  department") — today permissions are role-only, not scoped by data. See
-  [ADR 0005](./adr/0005-fixed-roles.md).
-- **Per-department role scoping** ("Revisor, but only within Radiología")
-  — a user has one role + one department, not a role scoped to a
-  department. See ADR 0005's "Consequences" for what a `departmentId`
-  already gives you without this.
+- **Per-department role scoping as a general mechanism** ("any future
+  resource automatically scoped to a role's department") is still not
+  built — [ADR 0006](./adr/0006-department-scoped-visibility.md) added
+  department-owned-resource + explicit-sharing scoping, but only for
+  `documents`/`folders` specifically, not a reusable "scope any resource
+  to a department" primitive. `departments`/`users` remain purely
+  role-gated (a REVISOR can't manage users regardless of department, for
+  instance) — extend deliberately per-resource the way ADR 0006 did, not
+  by generalizing this into a framework speculatively.
 - **A fourth role / custom roles** — deliberately not built; see
   `docs/RBAC.md` § "Why isn't there a 4th role".
-- **Audit log module** — who changed what, when. `createdAt`/`updatedAt`
-  exist on every model as the minimum; a dedicated append-only audit trail
-  is not built yet.
 - **CQRS, multi-tenant** — not warranted at this scale; would add real
   complexity for no current benefit (YAGNI).
+
+Built since the list above was first written, no longer deferred: the
+**audit log module** (`modules/audit-log/`, §3/§7), **self-service
+password change** (`POST /auth/change-password`, see `docs/RBAC.md`), and
+**attribute-based visibility for documents/folders** — "read only
+documents in my own department, unless shared" — via
+[ADR 0006](./adr/0006-department-scoped-visibility.md) and
+`modules/sharing/`.
 
 ## 9. Local development
 

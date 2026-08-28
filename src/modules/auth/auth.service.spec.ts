@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../../common/utils/password.util.js';
@@ -108,6 +108,36 @@ describe('AuthService', () => {
         where: { tokenHash: expect.any(String), revokedAt: null },
         data: { revokedAt: expect.any(Date) },
       });
+    });
+  });
+
+  describe('changePassword', () => {
+    it('rejects a wrong current password without touching the database', async () => {
+      const hash = await hashPassword('correct-password');
+      usersService.findActiveByIdForAuth.mockResolvedValue(buildUserForAuth(hash, { id: 'user-1' }));
+
+      await expect(
+        service.changePassword('user-1', { currentPassword: 'wrong', newPassword: 'new-password-123' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rehashes the password and revokes every outstanding refresh token, atomically', async () => {
+      const hash = await hashPassword('correct-password');
+      usersService.findActiveByIdForAuth.mockResolvedValue(buildUserForAuth(hash, { id: 'user-1' }));
+      prisma.$transaction.mockResolvedValue([{}, { count: 2 }] as never);
+
+      await service.changePassword('user-1', { currentPassword: 'correct-password', newPassword: 'new-password-123' });
+
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'user-1' },
+        data: { passwordHash: expect.any(String) },
+      });
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'user-1', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
   });
 });

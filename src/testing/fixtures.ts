@@ -1,4 +1,5 @@
-import type { Department, Document, Folder, RefreshToken, User } from '@prisma/client';
+import type { AuditLog, Department, Document, Folder, RefreshToken, User } from '@prisma/client';
+import type { AuthenticatedUser } from '../common/types/authenticated-user.interface.js';
 
 /**
  * Builders for fully-shaped Prisma model fixtures, so a spec only spells
@@ -74,6 +75,37 @@ export function buildFolder(overrides: Partial<Folder> = {}): Folder {
     createdAt: new Date(),
     updatedAt: new Date(),
     deletedAt: null,
+    ...overrides,
+  };
+}
+
+/**
+ * `request.user`'s shape (the JWT payload), not a DB row — see
+ * `AuthenticatedUser`. Defaults to a SOLICITANTE in `dept-1` since that's
+ * the most-constrained role/department combination most sharing/
+ * visibility tests want as their baseline; override per test.
+ */
+export function buildAuthenticatedUser(overrides: Partial<AuthenticatedUser> = {}): AuthenticatedUser {
+  return {
+    id: nextId('user'),
+    email: 'user@montalvo.local',
+    departmentId: 'dept-1',
+    role: 'SOLICITANTE',
+    permissions: [],
+    ...overrides,
+  };
+}
+
+export function buildAuditLog(overrides: Partial<AuditLog> = {}): AuditLog {
+  return {
+    id: nextId('audit'),
+    actorId: nextId('user'),
+    actorEmail: 'admin@montalvo.local',
+    action: 'documents:create',
+    resourceType: 'document',
+    resourceId: nextId('doc'),
+    metadata: null,
+    createdAt: new Date(),
     ...overrides,
   };
 }

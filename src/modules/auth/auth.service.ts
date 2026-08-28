@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import type { StringValue } from 'ms';
@@ -7,12 +7,13 @@ import type { Role } from '@prisma/client';
 import type { PermissionKey } from '../../common/constants/permissions.js';
 import { ROLE_PERMISSIONS } from '../../common/constants/role-permissions.js';
 import { hashToken } from '../../common/utils/token-hash.util.js';
-import { verifyPassword } from '../../common/utils/password.util.js';
+import { hashPassword, verifyPassword } from '../../common/utils/password.util.js';
 import type { JwtConfigType } from '../../config/configuration.js';
 import { PrismaService } from '../../database/prisma/prisma.service.js';
 import type { UserForAuth } from '../users/users.service.js';
 import { UsersService } from '../users/users.service.js';
 import type { AccessTokenPayload } from './access-token-payload.interface.js';
+import type { ChangePasswordDto } from './dto/change-password.dto.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { RefreshTokenDto } from './dto/refresh-token.dto.js';
 
@@ -89,6 +90,28 @@ export class AuthService {
       where: { tokenHash: hashToken(dto.refreshToken), revokedAt: null },
       data: { revokedAt: new Date() },
     });
+  }
+
+  /**
+   * Self-service password change (see docs/RBAC.md § "Why isn't password
+   * change on the `users` endpoint?" — this is the flow that section
+   * points to). Requires the *current* password, unlike an admin's
+   * `PATCH /users/:id` (which can't set a password at all). Revokes every
+   * outstanding refresh token afterward — same "force re-login everywhere"
+   * behavior as `UsersService.remove`/deactivation, since a changed
+   * password should invalidate sessions issued under the old one.
+   */
+  async changePassword(userId: string, dto: ChangePasswordDto): Promise<void> {
+    const user = await this.usersService.findActiveByIdForAuth(userId);
+    if (!user || !(await verifyPassword(user.passwordHash, dto.currentPassword))) {
+      throw new BadRequestException('Current password is incorrect');
+    }
+
+    const passwordHash = await hashPassword(dto.newPassword);
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: userId }, data: { passwordHash } }),
+      this.prisma.refreshToken.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
+    ]);
   }
 
   private async issueTokens(user: UserForAuth): Promise<AuthTokens> {

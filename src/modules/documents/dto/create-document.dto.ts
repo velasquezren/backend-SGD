@@ -12,9 +12,9 @@ export class CreateDocumentDto {
   @MaxLength(1000)
   description?: string;
 
-  @IsOptional()
+  /** Owning department — required since ADR 0006: a document with none is ADMINISTRADOR-only until assigned, see docs/adr/0006-department-scoped-visibility.md. */
   @IsUUID()
-  departmentId?: string;
+  departmentId!: string;
 
   @IsOptional()
   @IsUUID()

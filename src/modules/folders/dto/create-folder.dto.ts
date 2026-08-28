@@ -11,8 +11,7 @@ export class CreateFolderDto {
   @IsUUID()
   parentId?: string;
 
-  /** Purely informational context (e.g. "this is Radiología's folder tree") — carries no access-control meaning, see docs/adr/0005-fixed-roles.md. */
-  @IsOptional()
+  /** Owning department — required since ADR 0006, and DOES gate access now: see docs/adr/0006-department-scoped-visibility.md (supersedes the old "no access-control meaning" note from ADR 0005). */
   @IsUUID()
-  departmentId?: string;
+  departmentId!: string;
 }
